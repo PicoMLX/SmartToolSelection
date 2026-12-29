@@ -3,7 +3,7 @@ import PicoDecisions
 import PicoDecisionsMLX
 import Tokenizers
 
-enum LayaScoring: String, CaseIterable, Identifiable, Sendable {
+enum DecisionScoring: String, CaseIterable, Identifiable, Sendable {
     case multipleChoice, boolean
     var id: String { rawValue }
     var title: String { self == .multipleChoice ? "Multiple choice" : "Boolean" }
@@ -52,13 +52,14 @@ nonisolated struct ToolSearchScore: Sendable {
 nonisolated protocol ToolSearchEngine: Sendable {
     func load(directory: URL, backend: Backend, precision: DecisionPrecision, tools: [Tool]) async throws
     func unload() async
-    func scores(for query: String, tools: [Tool], layaScoring: LayaScoring) async throws -> [ToolSearchScore]
+    func scores(for query: String, tools: [Tool], scoring: DecisionScoring) async throws -> [ToolSearchScore]
 }
 
 /// The app loads one backend at a time. DeviceInferenceQueue serializes complete
 /// load/search/unload operations even when this actor suspends.
 actor CatalogSearchEngine: ToolSearchEngine {
     private let retriever = RetrievalEngine()
+    private var mlxScorer: MLXToolScorer?
     private var laya: LayaModel?
     private var choices: LayaChoiceCatalog?
     private var backend: Backend?
@@ -66,7 +67,9 @@ actor CatalogSearchEngine: ToolSearchEngine {
     func load(directory: URL, backend: Backend, precision: DecisionPrecision, tools: [Tool]) async throws {
         await unload()
         try Task.checkCancellation()
-        if backend == .laya {
+        if backend.checkpoint != nil {
+            mlxScorer = try await MLXToolScorer.load(directory: directory)
+        } else if backend == .laya {
             laya = try await LayaModel.load(
                 from: directory, precision: precision.layaPrecision,
                 batchSize: 16, inputPolicy: .reject)
@@ -81,19 +84,23 @@ actor CatalogSearchEngine: ToolSearchEngine {
 
     func unload() async {
         backend = nil
+        mlxScorer = nil
         laya = nil
         choices = nil
         await retriever.unload()
     }
 
-    func scores(for query: String, tools: [Tool], layaScoring: LayaScoring = .multipleChoice) async throws -> [ToolSearchScore] {
+    func scores(for query: String, tools: [Tool], scoring: DecisionScoring = .multipleChoice) async throws -> [ToolSearchScore] {
         try Task.checkCancellation()
         guard let backend else {
             throw DecisionError.invalidConfiguration("Load a search model first.")
         }
+        if let mlxScorer {
+            return try await mlxScorer.scores(query: query, tools: tools, scoring: scoring)
+        }
         if backend == .laya {
             guard let laya else { throw DecisionError.invalidConfiguration("Load Laya first.") }
-            if layaScoring == .multipleChoice {
+            if scoring == .multipleChoice {
                 guard let choices, choices.tools == tools else {
                     throw DecisionError.invalidConfiguration("Load the Laya choice catalog first.")
                 }
@@ -269,11 +276,9 @@ nonisolated struct LayaChoiceCatalog: Sendable {
 /// the shared state contains only the user's request.
 nonisolated func layaRelevanceRequest(query: String, tools: [Tool]) -> DecisionRequest {
     DecisionRequest(state: query, questions: tools.map { tool in
-        let description = tool.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let capability = description.isEmpty ? tool.name : description
-        return DecisionQuestion(
+        DecisionQuestion(
             id: tool.id,
-            instructions: "Does the user's request require the following capability: \(capability)?",
+            instructions: "Does the user's request require the following capability: \(tool.capability)?",
             kind: .boolean)
     })
 }

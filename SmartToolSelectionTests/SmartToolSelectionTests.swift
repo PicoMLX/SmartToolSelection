@@ -31,13 +31,17 @@ struct SmartToolSelectionTests {
     // isn't cached makes its test skip, so the suite stays offline and needs no
     // local checkout path.
     static func cachedDir(_ backend: Backend, _ quant: Quant = .bf16) -> URL {
-        URL.applicationSupportDirectory
-            .appending(path: "SmartToolSelection/models")
-            .appending(path: modelRepoId(backend: backend, quant: quant))
+        let root = ProcessInfo.processInfo.environment["SMART_TOOL_SELECTION_RETRIEVERS"]
+            .map { URL(filePath: $0) }
+            ?? URL.applicationSupportDirectory.appending(path: "SmartToolSelection/models")
+        return root.appending(path: modelRepoId(backend: backend, quant: quant))
     }
     static func dirExists(_ backend: Backend) -> Bool {
-        FileManager.default.fileExists(
-            atPath: cachedDir(backend).appending(component: "config.json").path)
+        let directory = cachedDir(backend)
+        // A cancelled first download can leave just the config and tokenizer.
+        return ["config.json", "tokenizer.json", "tokenizer_config.json", "model.safetensors"].allSatisfy {
+            FileManager.default.fileExists(atPath: directory.appending(component: $0).path)
+        }
     }
 
     private func order(_ scores: [Float]) -> [Int] {
@@ -74,6 +78,7 @@ struct SmartToolSelectionTests {
         #expect(!ranked.prefix(2).contains(3))
     }
 
+    @MainActor
     @Test(
         "ColBERT query augmentation lifts the top score (~0.62 -> ~0.8)",
         .enabled(if: dirExists(.colbert)))
@@ -107,6 +112,7 @@ struct SmartToolSelectionTests {
         #expect(rt.contains("examples: table, lamp"))
     }
 
+    @MainActor
     @Test("Catalog loads all 151 bundled tools across 7 domains")
     func catalogLoads() {
         let tools = ToolCatalog.load()

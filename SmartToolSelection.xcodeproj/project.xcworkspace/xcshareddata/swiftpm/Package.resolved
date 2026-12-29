@@ -1,5 +1,5 @@
 {
-  "originHash" : "7c07d7374fbc65b1b59df26726194d0b2fa08fde2b58b9379680ef214821f477",
+  "originHash" : "bb76f03d5f8869f39d658a4a96dce488708843f8890c6129116401639af11e70",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -15,17 +15,17 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ml-explore/mlx-swift",
       "state" : {
-        "revision" : "0bb916c67f4b9e5c682cbe02a42c701c93ab5021",
-        "version" : "0.31.6"
+        "branch" : "pico/integration",
+        "revision" : "4d91f2ae06807e51fed236acfc4b252cd1b00b3b"
       }
     },
     {
       "identity" : "mlx-swift-lm",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/picomlx/mlx-swift-lm",
+      "location" : "https://github.com/PicoMLX/mlx-swift-lm",
       "state" : {
-        "branch" : "lfm2.5-bidirectional-embedders",
-        "revision" : "860403763f3496de3e3c6cc219495ae5cd304d31"
+        "branch" : "pico/integration",
+        "revision" : "d708024dd92437821a6d0d24e4c1b7ae62ad6361"
       }
     },
     {
@@ -34,15 +34,6 @@
       "location" : "https://github.com/PicoMLX/PicoDecisions",
       "state" : {
         "revision" : "7b94c97695c4592d5067d50a8bd8982a6a26536e"
-      }
-    },
-    {
-      "identity" : "swift-argument-parser",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-argument-parser",
-      "state" : {
-        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
-        "version" : "1.8.2"
       }
     },
     {

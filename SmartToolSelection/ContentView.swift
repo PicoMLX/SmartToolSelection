@@ -94,8 +94,7 @@ struct ContentView: View {
 
     private var header: some View {
         VStack(spacing: 10) {
-            (Text("Powered by ")
-                + Text(model.backend.modelName).foregroundStyle(Brand.purple))
+            Text("Powered by \(Text(model.backend.modelName).foregroundStyle(Brand.purple))")
                 .font(.system(.caption2, design: .monospaced))
                 .tracking(2)
                 .textCase(.uppercase)
@@ -105,11 +104,9 @@ struct ContentView: View {
                 .font(.system(size: 34, weight: .bold))
                 .tracking(-0.5)
 
-            (Text("An agent with ")
-                + Text("\(model.tools.count) tools").foregroundStyle(Brand.purple).bold()
-                + Text(" can't fit them all in one prompt. Send a request and the model pre-selects the ")
-                + Text("5 most relevant").foregroundStyle(Brand.purple).bold()
-                + Text(" ones to pass to the LLM."))
+            let count = Text("\(model.tools.count) tools").foregroundStyle(Brand.purple).bold()
+            let top = Text("5 most relevant").foregroundStyle(Brand.purple).bold()
+            Text("Describe a task to find the \(top) tools in a catalog of \(count).")
                 .font(.callout)
                 .foregroundStyle(Brand.textMid)
                 .multilineTextAlignment(.center)
@@ -124,17 +121,20 @@ struct ContentView: View {
         VStack(spacing: 12) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    backendPicker.fixedSize()
+                    backendPicker.pickerStyle(.segmented).fixedSize()
                     precisionPicker.fixedSize()
                 }
                 VStack(spacing: 12) {
-                    backendPicker
+                    ViewThatFits(in: .horizontal) {
+                        backendPicker.pickerStyle(.segmented).fixedSize()
+                        backendPicker.pickerStyle(.menu)
+                    }
                     precisionPicker
                 }
             }
-            if model.backend == .laya {
-                Picker("Laya scoring", selection: $model.layaScoring) {
-                    ForEach(LayaScoring.allCases) { Text($0.title).tag($0) }
+            if model.backend.isDecision {
+                Picker("Scoring", selection: $model.scoring) {
+                    ForEach(DecisionScoring.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 320)
@@ -145,16 +145,15 @@ struct ContentView: View {
         .onChange(of: model.layaPrecision) { _, _ in
             if model.backend == .laya { reload(backend: .laya, quant: model.quant) }
         }
-        .onChange(of: model.layaScoring) { _, _ in
-            if model.backend == .laya { runSearch() }
+        .onChange(of: model.scoring) { _, _ in
+            if model.backend.isDecision { runSearch() }
         }
     }
 
     private var backendPicker: some View {
-        Picker("Retrieval backend", selection: $model.backend) {
+        Picker("Model", selection: $model.backend) {
             ForEach(Backend.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.segmented)
     }
 
     @ViewBuilder private var precisionPicker: some View {
@@ -163,6 +162,11 @@ struct ContentView: View {
                 ForEach(DecisionPrecision.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
+        } else if let checkpoint = model.backend.checkpoint {
+            Text("4-bit · \(Int64(checkpoint.byteCount), format: .byteCount(style: .file))")
+                .font(.callout)
+                .foregroundStyle(Brand.purple)
+                .help("Fixed precision and approximate download size")
         } else {
             retrievalPrecisionPicker
         }
@@ -372,13 +376,13 @@ private struct ResultCard: View {
             }
             HStack(spacing: 10) {
                 DomainBadge(domain: tool.domain)
-                if backend == .laya {
+                if backend.isDecision {
                     if result.isChoiceProbability {
                         Text("Choice probability \(result.score, format: .percent.precision(.fractionLength(1)))")
-                            .help("Probability among the finalists and a no-match option. Earlier rounds narrow the catalog. This is not an independent probability that the tool is useful.")
+                            .help("Probability among the tools in the final question and a no-match option.")
                     } else {
                         Text("Relevance \(result.score, format: .percent.precision(.fractionLength(1)))")
-                            .help("Laya's estimated probability that this tool is useful for the request. Used to rank candidates.")
+                            .help("\(backend.title)'s estimated probability that this tool is useful for the request. Used to rank candidates.")
                     }
                 } else {
                     Text("Retrieval score \(result.score, format: .number.precision(.fractionLength(3)))")

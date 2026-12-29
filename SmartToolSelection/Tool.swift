@@ -34,6 +34,11 @@ nonisolated struct Tool: Identifiable, Hashable, Sendable {
 
     var id: String { "\(domain)|\(name)" }
 
+    var capability: String {
+        let text = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? name : text
+    }
+
     /// Text indexed for retrieval: name + description + parameter names + enum
     /// values + keywords. Enum values surface the discriminating vocabulary
     /// ("aws", "business class", "urgent"); keywords are index-only document

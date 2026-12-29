@@ -22,16 +22,30 @@ import Tokenizers
 
 // MARK: - Public types
 
-enum Backend: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum Backend: String, CaseIterable, Identifiable, Sendable {
     case embedding
     case colbert
     case laya
+    case nemotron
+    case flash
+
+    var checkpoint: DecisionCheckpoint? {
+        switch self {
+        case .nemotron: .nemotron
+        case .flash: .flash
+        case .embedding, .colbert, .laya: nil
+        }
+    }
+
+    var isDecision: Bool { self == .laya || checkpoint != nil }
     var id: String { rawValue }
     var title: String {
         switch self {
         case .embedding: "Embedding"
         case .colbert: "ColBERT"
         case .laya: "Laya"
+        case .nemotron: "Nemotron"
+        case .flash: "Flash"
         }
     }
     var modelName: String {
@@ -39,6 +53,8 @@ enum Backend: String, CaseIterable, Identifiable, Sendable {
         case .embedding: "LFM2.5-Embedding-350M"
         case .colbert: "LFM2.5-ColBERT-350M"
         case .laya: "Laya multilingual"
+        case .nemotron: "Nemotron 3.5 Decision 8B"
+        case .flash: "Decider Flash v1.3"
         }
     }
 }
@@ -64,7 +80,7 @@ nonisolated struct SearchResult: Identifiable, Sendable, Equatable {
 /// The six converted models are published on the Hugging Face Hub under
 /// `mlx-community`; they're downloaded and cached on first use.
 func modelRepoId(backend: Backend, quant: Quant) -> String {
-    precondition(backend != .laya, "Laya uses its own pinned checkpoint downloader.")
+    precondition(!backend.isDecision, "Decision models have their own pinned checkpoints.")
     return "mlx-community/\(backend.modelName)-\(quant.suffix)"
 }
 
@@ -82,6 +98,21 @@ enum ModelDownloader {
 
     static let layaRepository = "convaiinnovations/laya-multilingual"
     static let layaRevision = "052592a15d198d9ad47da779604259b10b47b7aa"
+
+    static func downloadDecision(
+        _ checkpoint: DecisionCheckpoint, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let directory = try cacheDirectory(for: checkpoint.cachePath)
+        // Check small dependencies first, especially Flash's separate readout.
+        for (file, size) in checkpoint.files.sorted(by: { $0.value < $1.value }) {
+            try Task.checkCancellation()
+            try await fetch(repoId: checkpoint.repository, file: file, into: directory,
+                            delegate: file == weightsFile ? DownloadProgress(progress) : nil,
+                            revision: checkpoint.revision, size: size)
+        }
+        print("Decision checkpoint: \(directory.path)")
+        return directory
+    }
 
     /// Keep the validated checkpoint's nested layout and immutable revision.
     static func downloadLaya(progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
@@ -140,10 +171,13 @@ enum ModelDownloader {
     @discardableResult
     private static func fetch(
         repoId: String, file: String, into directory: URL, delegate: URLSessionTaskDelegate?,
-        revision: String = "main"
+        revision: String = "main", size: Int? = nil
     ) async throws -> Bool {
         let destination = directory.appending(component: file)
-        if FileManager.default.fileExists(atPath: destination.path) { return false }
+        if FileManager.default.fileExists(atPath: destination.path),
+           size == nil || (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) == size {
+            return false
+        }
         guard let url = URL(string: "https://huggingface.co/\(repoId)/resolve/\(revision)/\(file)") else {
             throw URLError(.badURL)
         }
@@ -152,6 +186,9 @@ enum ModelDownloader {
             throw URLError(.badServerResponse)
         }
         try Task.checkCancellation()
+        if let size, try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize != size {
+            throw URLError(.cannotDecodeContentData)
+        }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temp, to: destination)
@@ -218,7 +255,7 @@ actor RetrievalEngine {
         let cfg = try JSONDecoder.json5().decode(
             LFM2BidirectionalConfiguration.self, from: configData)
         let m = LFM2BidirectionalModel(cfg)
-        try loadWeights(
+        try await loadWeights(
             modelDirectory: directory, model: m,
             perLayerQuantization: base.perLayerQuantization)
         eval(m)
@@ -445,7 +482,7 @@ final class AppModel {
     var backend: Backend = .colbert
     var quant: Quant = .bf16
     var layaPrecision: DecisionPrecision = .float16
-    var layaScoring: LayaScoring = .multipleChoice
+    var scoring: DecisionScoring = .multipleChoice
 
     private let inferenceQueue = DeviceInferenceQueue()
     private let engine: any ToolSearchEngine
@@ -461,6 +498,9 @@ final class AppModel {
         tools: [Tool]? = nil,
         engine: (any ToolSearchEngine)? = nil,
         download: @escaping @Sendable (Backend, Quant, @escaping @Sendable (Double) -> Void) async throws -> URL = { backend, quant, progress in
+            if let checkpoint = backend.checkpoint {
+                return try await ModelDownloader.downloadDecision(checkpoint, progress: progress)
+            }
             if backend == .laya { return try await ModelDownloader.downloadLaya(progress: progress) }
             return try await ModelDownloader.download(repoId: modelRepoId(backend: backend, quant: quant), progress: progress)
         }
@@ -500,12 +540,17 @@ final class AppModel {
         return loadTask!
     }
 
+    private var precisionTitle: String {
+        if backend.checkpoint != nil { return "4-bit" }
+        return backend == .laya ? layaPrecision.title : quant.title
+    }
+
     private func performLoad() async {
         let requestedBackend = backend
         let requestedQuant = quant
         let requestedPrecision = layaPrecision
         let generation = retrievalGeneration
-        let precisionTitle = requestedBackend == .laya ? requestedPrecision.title : requestedQuant.title
+        let precisionTitle = self.precisionTitle
         let key = "\(requestedBackend.rawValue)-\(precisionTitle)"
         if loadedKey == key, case .ready = status { return }
         lastDownloadPercent = -1
@@ -519,8 +564,8 @@ final class AppModel {
             }
             try Task.checkCancellation()
             guard generation == retrievalGeneration else { return }
-            status = .loading(requestedBackend == .laya
-                ? "Loading Laya (\(precisionTitle))…"
+            status = .loading(requestedBackend.isDecision
+                ? "Loading \(requestedBackend.modelName) (\(precisionTitle))…"
                 : "Loading and indexing \(requestedBackend.modelName)…")
             let engine = self.engine
             let tools = self.tools
@@ -550,7 +595,6 @@ final class AppModel {
         guard percent != lastDownloadPercent else { return }
         lastDownloadPercent = percent
         if case .loading(let message) = status, message.hasPrefix("Downloading") {
-            let precisionTitle = backend == .laya ? layaPrecision.title : quant.title
             status = .loading("Downloading \(backend.modelName) (\(precisionTitle))… \(percent)%")
         }
     }
@@ -586,7 +630,7 @@ final class AppModel {
         let engine = self.engine
         let queue = inferenceQueue
         let tools = self.tools
-        let layaScoring = self.layaScoring
+        let scoring = self.scoring
         isSearching = true
         defer {
             if generation == searchGeneration {
@@ -597,7 +641,7 @@ final class AppModel {
         let prediction = Task {
             try await queue.run {
                 let started = ContinuousClock.now
-                let scores = try await engine.scores(for: trimmed, tools: tools, layaScoring: layaScoring)
+                let scores = try await engine.scores(for: trimmed, tools: tools, scoring: scoring)
                 try Task.checkCancellation()
                 let ranked = try rankedTools(tools, scores: scores, limit: k)
                 let truncated = scores.filter { $0.inputDiagnostics?.wasTruncated == true }.count

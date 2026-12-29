@@ -180,9 +180,9 @@ struct LayaChoiceBenchmarkTests {
         ]
         var report: [[String: Any]] = []
         for (query, expected) in cases {
-            for method in LayaScoring.allCases { _ = try await score(method, query: query, tools: tools, choices: choices, model: model) }
+            for method in DecisionScoring.allCases { _ = try await score(method, query: query, tools: tools, choices: choices, model: model) }
             for round in 0..<3 {
-                let methods = round.isMultiple(of: 2) ? LayaScoring.allCases : LayaScoring.allCases.reversed().map { $0 }
+                let methods = round.isMultiple(of: 2) ? DecisionScoring.allCases : DecisionScoring.allCases.reversed().map { $0 }
                 for method in methods {
                     await model.reset()
                     let started = ContinuousClock.now
@@ -210,7 +210,7 @@ struct LayaChoiceBenchmarkTests {
             .write(to: URL(filePath: "/tmp/smarttool-laya-choice-benchmark.json"))
     }
 
-    private func score(_ method: LayaScoring, query: String, tools: [Tool], choices: LayaChoiceCatalog,
+    private func score(_ method: DecisionScoring, query: String, tools: [Tool], choices: LayaChoiceCatalog,
                        model: any DecisionModel) async throws -> [ToolSearchScore] {
         if method == .multipleChoice { return try await choices.scores(query: query, model: model) }
         return try await layaToolScores(query: query, tools: tools, model: model)

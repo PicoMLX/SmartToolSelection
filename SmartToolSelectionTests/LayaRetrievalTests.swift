@@ -109,17 +109,18 @@ struct LayaRetrievalTests {
     }
 
     @MainActor
-    @Test("Laya scoring can switch between choice and boolean without reloading weights")
-    func scoringSwitch() async {
+    @Test("Scoring switches between choice and Boolean without reloading weights",
+          arguments: [Backend.laya, .nemotron, .flash])
+    func scoringSwitch(backend: Backend) async {
         let engine = FakeSearchEngine()
         let model = Self.app(engine: engine)
-        model.backend = .laya
+        model.backend = backend
         await model.loadIfNeeded().value
         await model.search("Find a flight")
-        model.layaScoring = .boolean
+        model.scoring = .boolean
         await model.search("Find a flight")
         #expect(await engine.scoredMethods == [.multipleChoice, .boolean])
-        #expect(await engine.loadedBackends == [.laya])
+        #expect(await engine.loadedBackends == [backend])
         #expect(model.results.count == 5)
     }
 
@@ -166,6 +167,27 @@ struct LayaRetrievalTests {
         #expect(model.results.count == 5)
         #expect(model.results.allSatisfy { $0.confidence == nil })
         #expect(await engine.loadedBackends == [.laya, .embedding])
+    }
+
+    @MainActor
+    @Test("Switching between ColBERT, Nemotron and Flash replays the current query")
+    func switchDecisionModels() async {
+        let engine = FakeSearchEngine()
+        let model = Self.app(engine: engine)
+        #expect(model.backend == .colbert)
+        await model.loadIfNeeded().value
+        await model.search("Find a flight")
+        for backend in [Backend.nemotron, .flash] {
+            await model.reload(backend: backend, quant: .int4).value
+            #expect(model.lastQuery == "Find a flight")
+            #expect(model.status == .ready)
+            #expect(model.results.count == 5)
+            model.quant = .int8
+            model.layaPrecision = .float32
+            await model.loadIfNeeded().value
+        }
+        #expect(await engine.loadedBackends == [.colbert, .nemotron, .flash])
+        #expect(await engine.scoredToolIDs.count == 3)
     }
 
     @MainActor
@@ -246,7 +268,7 @@ private actor FakeSearchEngine: ToolSearchEngine {
     private var backend: Backend?
     private(set) var loadedBackends: [Backend] = []
     private(set) var scoredToolIDs: [[String]] = []
-    private(set) var scoredMethods: [LayaScoring] = []
+    private(set) var scoredMethods: [DecisionScoring] = []
     private(set) var firstSearchCancelled = false
 
     init(firstSearchGate: SearchGate? = nil, firstLoadGate: SearchGate? = nil, failsFirstSearch: Bool = false) {
@@ -263,10 +285,10 @@ private actor FakeSearchEngine: ToolSearchEngine {
         self.backend = backend
     }
     func unload() { backend = nil }
-    func scores(for query: String, tools: [Tool], layaScoring: LayaScoring) async throws -> [ToolSearchScore] {
+    func scores(for query: String, tools: [Tool], scoring: DecisionScoring) async throws -> [ToolSearchScore] {
         let first = scoredToolIDs.isEmpty
         scoredToolIDs.append(tools.map(\.id))
-        scoredMethods.append(layaScoring)
+        scoredMethods.append(scoring)
         if first, let firstSearchGate {
             await firstSearchGate.wait()
             firstSearchCancelled = Task.isCancelled
@@ -275,7 +297,7 @@ private actor FakeSearchEngine: ToolSearchEngine {
         return tools.indices.map {
             let relevance = Double($0 + 1) / Double(tools.count + 1)
             return ToolSearchScore(score: relevance,
-                confidence: backend == .laya ? max(relevance, 1 - relevance) : nil)
+                confidence: backend?.isDecision == true ? max(relevance, 1 - relevance) : nil)
         }
     }
 }
@@ -321,7 +343,7 @@ struct LayaCatalogSmokeTests {
         try await engine.load(directory: directory, backend: .laya, precision: .float16, tools: tools)
         for query in ["show me cheap blue outdoor chairs", "Find my order; do not cancel it", "Find a flight, book it, and add it to my calendar"] {
             let started = ContinuousClock.now
-            let scores = try await engine.scores(for: query, tools: tools, layaScoring: .boolean)
+            let scores = try await engine.scores(for: query, tools: tools, scoring: .boolean)
             let duration = started.duration(to: .now).components
             let milliseconds = Double(duration.seconds) * 1_000 + Double(duration.attoseconds) / 1e15
             #expect(scores.count == 151)
